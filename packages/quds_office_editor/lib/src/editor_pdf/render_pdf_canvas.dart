@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -314,6 +315,9 @@ class RenderPdfCanvas extends RenderBox implements MouseTrackerAnnotation {
   VoidCallback? onGestureSettled;
 
   final Map<int, ui.Image> _images = <int, ui.Image>{};
+  // PROTOTYPE (scratch): which page each decoded image belongs to, and the eviction switch.
+  final Map<int, int> _imagePage = <int, int>{};
+  static final bool _evictOn = Platform.environment['QUDS_EVICT'] == '1';
   final Set<int> _decoding = <int>{};
   final Map<int, _PageTile> _tiles = <int, _PageTile>{};
   final Set<int> _rasterizing = <int>{};
@@ -943,6 +947,8 @@ class RenderPdfCanvas extends RenderBox implements MouseTrackerAnnotation {
     ).inflate(96);
     final double scale = _viewScale;
     var cursor = swipeHorizontal ? PdfPageLayout.gutter : PdfPageLayout.gap;
+    var firstVisible = -1;
+    var lastVisible = -1;
     for (int i = 0; i < _lists.length; i++) {
       final PdfDisplayList list = _lists[i];
       final double w = list.page.width * scale;
@@ -954,6 +960,10 @@ class RenderPdfCanvas extends RenderBox implements MouseTrackerAnnotation {
         cursor += (swipeHorizontal ? w : h) + PdfPageLayout.gap;
         continue;
       }
+      if (firstVisible < 0) {
+        firstVisible = i;
+      }
+      lastVisible = i;
       _warmImages(list);
       _warmFonts(list);
       canvas.drawShadow(
@@ -1080,8 +1090,32 @@ class RenderPdfCanvas extends RenderBox implements MouseTrackerAnnotation {
       cursor += (swipeHorizontal ? w : h) + PdfPageLayout.gap;
     }
     canvas.restore();
+    if (_evictOn && firstVisible >= 0) {
+      _evictOutside(firstVisible, lastVisible);
+    }
     _paintScrollBar(canvas, offset);
     _paintLinkPreview(canvas, offset);
+  }
+
+  /// PROTOTYPE: frees the raster tile and the decoded images of every page more than one page away
+  /// from the visible ones. A page that comes back is rastered and decoded again.
+  void _evictOutside(int first, int last) {
+    final int lo = first - 1;
+    final int hi = last + 1;
+    for (final int page in _tiles.keys.toList()) {
+      if (page < lo || page > hi) {
+        _tiles.remove(page)?.image?.dispose();
+        _rasterizing.remove(page);
+      }
+    }
+    for (final int key in _imagePage.keys.toList()) {
+      final int page = _imagePage[key]!;
+      if (page < lo || page > hi) {
+        _images.remove(key)?.dispose();
+        _imagePage.remove(key);
+        _decoding.remove(key);
+      }
+    }
   }
 
   @override
@@ -1744,7 +1778,12 @@ class RenderPdfCanvas extends RenderBox implements MouseTrackerAnnotation {
       if (_images.containsKey(key) || !_decoding.add(key)) {
         continue;
       }
+      _imagePage[key] = list.page.index;
       PdfRaster.decode(op, (ui.Image image) {
+        if (_evictOn && !_imagePage.containsKey(key)) {
+          image.dispose();
+          return;
+        }
         _images[key] = image;
         _decoding.remove(key);
         markNeedsPaint();

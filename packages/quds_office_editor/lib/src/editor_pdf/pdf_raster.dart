@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -5,6 +6,8 @@ import 'package:quds_office_engine/pdf_file.dart';
 
 /// Decodes PDF image XObjects for [Canvas] (JPEG, PNG, or raw RGB).
 abstract final class PdfRaster {
+  static final bool _downscale = Platform.environment['QUDS_DOWNSCALE'] == '1';
+
   /// Invokes [onReady] once the raster is a [ui.Image].
   static void decode(PdfDrawImage op, void Function(ui.Image image) onReady) {
     if (op.placeholder || op.bytes.isEmpty) {
@@ -20,6 +23,19 @@ abstract final class PdfRaster {
       return;
     }
     if (op.jpeg || _isPng(op.bytes)) {
+      // PROTOTYPE: decode no wider than the screen needs (an A4 scan at 300 dpi is 2480 px wide).
+      if (_downscale && op.pixelWidth > 1600) {
+        () async {
+          final ui.Codec codec = await ui.instantiateImageCodec(
+            op.bytes,
+            targetWidth: 1600,
+          );
+          final ui.FrameInfo frame = await codec.getNextFrame();
+          codec.dispose();
+          onReady(frame.image);
+        }();
+        return;
+      }
       ui.decodeImageFromList(op.bytes, onReady);
       return;
     }
